@@ -39,31 +39,57 @@ class DataConfig:
     # Apply a fixed random orthogonal rotation (seeded by `seed`) to the
     # standardized inputs, so no feature is aligned with an input axis.
     rotate_inputs: bool = False
+    # "sequence" task only (token inputs for the GPT-style model): sequences of
+    # `seq_len` tokens ending in a [CLS] token. Robust signal: XOR of two
+    # binary marker tokens (A0/A1, B0/B1) at random positions; each marker is
+    # flipped with probability `robust_flip`. Shortcut: `n_spurious` marker
+    # tokens (S_k+ / S_k-) at random positions agreeing with y with the
+    # train/shifted correlation. Remaining positions: `n_filler` filler tokens.
+    seq_len: int = 16
+    n_filler: int = 48
+    robust_flip: float = 0.03
 
     def __post_init__(self) -> None:
-        if self.task not in {"simple", "hard"}:
-            raise ValueError("data.task must be 'simple' or 'hard'")
-        n_signal = (2 if self.task == "hard" else 1) + self.n_spurious
-        if self.n_spurious < 1 or self.input_dim < n_signal:
-            raise ValueError("input_dim too small for the requested features")
-        if self.task == "simple" and self.n_spurious != 1:
-            raise ValueError("task 'simple' has exactly one spurious feature")
+        if self.task not in {"simple", "hard", "sequence"}:
+            raise ValueError("data.task must be 'simple', 'hard' or 'sequence'")
         for value in (
             self.train_spurious_correlation,
             self.shifted_spurious_correlation,
         ):
             if not 0.0 <= value <= 1.0:
                 raise ValueError("spurious correlations must be in [0, 1]")
+        if self.task == "sequence":
+            if self.n_spurious < 1 or self.seq_len < 2 + self.n_spurious + 1:
+                raise ValueError("seq_len too small for the requested markers")
+            if self.n_filler < 1 or not 0.0 <= self.robust_flip < 0.5:
+                raise ValueError("need n_filler >= 1 and 0 <= robust_flip < 0.5")
+            return
+        n_signal = (2 if self.task == "hard" else 1) + self.n_spurious
+        if self.n_spurious < 1 or self.input_dim < n_signal:
+            raise ValueError("input_dim too small for the requested features")
+        if self.task == "simple" and self.n_spurious != 1:
+            raise ValueError("task 'simple' has exactly one spurious feature")
 
 
 @dataclass(frozen=True)
 class ModelConfig:
+    # "mlp": the depth-two classifier. "gpt": a small pre-LayerNorm causal
+    # transformer (GPT-2 style) reading a scalar logit at the last position.
+    architecture: str = "mlp"
     hidden_dim: int = 128
     activation: str = "relu"
+    n_layer: int = 2
+    n_head: int = 4
+    d_model: int = 64
 
     def __post_init__(self) -> None:
-        if self.activation not in {"relu", "linear"}:
+        if self.architecture not in {"mlp", "gpt"}:
+            raise ValueError("model.architecture must be 'mlp' or 'gpt'")
+        if self.architecture == "mlp" and self.activation not in {"relu", "linear"}:
             raise ValueError("activation must be 'relu' or 'linear'")
+        if self.architecture == "gpt":
+            if self.n_layer < 1 or self.n_head < 1 or self.d_model % self.n_head:
+                raise ValueError("need n_layer >= 1 and d_model divisible by n_head")
 
 
 @dataclass(frozen=True)
@@ -80,6 +106,9 @@ class TrainingConfig:
     matched_loss_relative_tolerance: float = 0.05
     reference_spacing: float = 0.01
     auxiliary_lr: float = 0.01
+    # Optimizer for the auxiliary parameters (shared by every condition):
+    # "sgd" (momentum SGD, the original design) or "adam".
+    auxiliary_optimizer: str = "sgd"
     weight_decay: float = 0.0
     learning_rates: dict[str, float] = field(
         default_factory=lambda: {"sgd": 0.05, "adam": 0.003, "muon": 0.02}
@@ -92,6 +121,8 @@ class TrainingConfig:
         unknown = set(self.optimizers) - supported
         if unknown:
             raise ValueError(f"unsupported optimizers: {sorted(unknown)}")
+        if self.auxiliary_optimizer not in {"sgd", "adam"}:
+            raise ValueError("auxiliary_optimizer must be 'sgd' or 'adam'")
         missing = set(self.optimizers) - set(self.learning_rates)
         if missing:
             raise ValueError(f"missing learning rates for: {sorted(missing)}")
@@ -158,6 +189,11 @@ class Config:
     training: TrainingConfig
     swap: SwapConfig
     analysis: AnalysisConfig
+
+    def __post_init__(self) -> None:
+        sequence = self.data.task == "sequence"
+        if sequence != (self.model.architecture == "gpt"):
+            raise ValueError("data.task 'sequence' requires model.architecture 'gpt' and vice versa")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

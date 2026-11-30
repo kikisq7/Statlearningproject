@@ -27,7 +27,7 @@ from .metrics import (
     output_distance,
     top_hessian_eigenvalue,
 )
-from .models import TwoLayerClassifier
+from .models import TwoLayerClassifier, build_model
 from .train import (
     bundle_to_device,
     continue_from_checkpoint,
@@ -42,7 +42,7 @@ def _model_from_state(
     state: dict[str, torch.Tensor],
     device: torch.device,
 ) -> TwoLayerClassifier:
-    model = TwoLayerClassifier(config.data.input_dim, config.model).to(device)
+    model = build_model(config).to(device)
     model.load_state_dict(state)
     model.eval()
     return model
@@ -94,12 +94,14 @@ def _endpoint_metrics(
             subset,
             config.analysis.hessian_power_iterations,
         )
-        # Rescaling-invariant version: same function, balanced layers.
-        metrics["hessian_top_eigenvalue_balanced"] = top_hessian_eigenvalue(
-            balanced_copy(model),
-            subset,
-            config.analysis.hessian_power_iterations,
-        )
+        # Rescaling-invariant version: same function, balanced layers. The
+        # per-neuron balancing is defined only for the two-layer network.
+        if isinstance(model, TwoLayerClassifier):
+            metrics["hessian_top_eigenvalue_balanced"] = top_hessian_eigenvalue(
+                balanced_copy(model),
+                subset,
+                config.analysis.hessian_power_iterations,
+            )
     return metrics
 
 

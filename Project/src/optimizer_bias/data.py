@@ -11,9 +11,13 @@ from .config import DataConfig
 class TensorSplit:
     x: torch.Tensor
     y: torch.Tensor
+    # Sequence task only: (n, seq_len) role id of every token position
+    # (see `sequence_roles`), used for feature-group sensitivities.
+    roles: torch.Tensor | None = None
 
     def to(self, device: torch.device) -> "TensorSplit":
-        return TensorSplit(self.x.to(device), self.y.to(device))
+        roles = None if self.roles is None else self.roles.to(device)
+        return TensorSplit(self.x.to(device), self.y.to(device), roles)
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,9 @@ class DataBundle:
 
 
 def feature_groups(config: DataConfig) -> dict[str, list[int]]:
+    if config.task == "sequence":
+        # Role ids: 0 filler, 1 marker A, 2 marker B, 3..3+k-1 spurious, then [CLS].
+        return {"robust": [1, 2], "spurious": list(range(3, 3 + config.n_spurious))}
     if config.task == "hard":
         spurious = list(range(2, 2 + config.n_spurious))
         return {"robust": [0, 1], "spurious": spurious}
@@ -110,6 +117,48 @@ def _make_split(
     return TensorSplit(x=x, y=y)
 
 
+def _make_sequence_split(
+    n: int,
+    config: DataConfig,
+    correlation: float,
+    generator: torch.Generator,
+) -> TensorSplit:
+    """Token sequences with an XOR robust signal and linear marker shortcuts.
+
+    Token ids: fillers 0..F-1; A0, A1, B0, B1 = F..F+3; S_k+ = F+4+2k,
+    S_k- = F+5+2k; [CLS] = F+4+2K, always the last token. y = s1 * s2 for
+    uniform signs s1, s2; the A (B) token shows s1 (s2), each flipped with
+    probability `robust_flip`, so only the XOR of the two markers predicts
+    y. Each spurious marker shows y's sign with probability `correlation`.
+    Markers sit at random positions among the first seq_len - 1, so the
+    model must find them by content (attention), not by position.
+    """
+
+    f, k, length = config.n_filler, config.n_spurious, config.seq_len
+    sign = lambda: torch.randint(0, 2, (n,), generator=generator) * 2 - 1
+    s1, s2 = sign(), sign()
+    y_pm = s1 * s2
+    flip = lambda s: torch.where(
+        torch.rand(n, generator=generator) < config.robust_flip, -s, s
+    )
+    shown1, shown2 = flip(s1), flip(s2)
+    markers = [f + (shown1 > 0).long(), f + 2 + (shown2 > 0).long()]
+    for index in range(k):
+        agrees = torch.rand(n, generator=generator) < correlation
+        positive = torch.where(agrees, y_pm, -y_pm) > 0
+        markers.append(f + 4 + 2 * index + (~positive).long())
+    tokens = torch.randint(0, f, (n, length), generator=generator)
+    roles = torch.zeros(n, length, dtype=torch.long)
+    positions = torch.rand(n, length - 1, generator=generator).argsort(dim=1)
+    rows = torch.arange(n)
+    for role, marker in enumerate(markers, start=1):
+        tokens[rows, positions[:, role - 1]] = marker
+        roles[rows, positions[:, role - 1]] = role
+    tokens[:, -1] = f + 4 + 2 * k
+    roles[:, -1] = 3 + k
+    return TensorSplit(x=tokens, y=((y_pm + 1) / 2).float(), roles=roles)
+
+
 def make_data(config: DataConfig) -> DataBundle:
     """Create fixed train, in-distribution, and shifted binary datasets.
 
@@ -118,6 +167,22 @@ def make_data(config: DataConfig) -> DataBundle:
     """
 
     generator = torch.Generator().manual_seed(config.seed)
+    if config.task == "sequence":
+        splits = [
+            _make_sequence_split(n, config, correlation, generator)
+            for n, correlation in (
+                (config.n_train, config.train_spurious_correlation),
+                (config.n_validation, config.train_spurious_correlation),
+                (config.n_test, config.train_spurious_correlation),
+                (config.n_shifted, config.shifted_spurious_correlation),
+            )
+        ]
+        return DataBundle(
+            *splits,
+            mean=torch.zeros(1),
+            scale=torch.ones(1),
+            feature_groups=feature_groups(config),
+        )
     train = _make_split(
         config.n_train,
         config,

@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from .config import Config
 from .data import DataBundle, TensorSplit, make_batch_schedule
 from .metrics import loss_and_accuracy
-from .models import TwoLayerClassifier
+from .models import TwoLayerClassifier, build_model
 from .optimizers import make_optimizer
 
 @dataclass
@@ -43,7 +43,7 @@ def seed_everything(seed: int, deterministic: bool = True) -> None:
 
 
 def split_to_device(split: TensorSplit, device: torch.device) -> TensorSplit:
-    return TensorSplit(x=split.x.to(device), y=split.y.to(device))
+    return split.to(device)
 
 
 def bundle_to_device(data: DataBundle, device: torch.device) -> DataBundle:
@@ -135,7 +135,7 @@ def train_base_model(
     """Train one bank member and select snapshots nearest common loss targets."""
 
     seed_everything(seed, config.experiment.deterministic)
-    model = TwoLayerClassifier(config.data.input_dim, config.model).to(device)
+    model = build_model(config).to(device)
     optimizer = make_optimizer(optimizer_name, model, config.training)
     schedule = make_batch_schedule(
         n_examples=data.train.x.shape[0],
@@ -196,7 +196,7 @@ def continue_from_checkpoint(
     """Continue a model with fresh optimizer state and a fixed batch schedule."""
 
     seed_everything(seed, config.experiment.deterministic)
-    model = TwoLayerClassifier(config.data.input_dim, config.model).to(device)
+    model = build_model(config).to(device)
     model.load_state_dict(state_dict)
     optimizer = make_optimizer(optimizer_name, model, config.training)
     schedule = make_batch_schedule(
@@ -253,7 +253,7 @@ def continue_to_losses(
     """
 
     seed_everything(seed, config.experiment.deterministic)
-    model = TwoLayerClassifier(config.data.input_dim, config.model).to(device)
+    model = build_model(config).to(device)
     model.load_state_dict(state_dict)
     optimizer = make_optimizer(optimizer_name, model, config.training)
     schedule = make_batch_schedule(

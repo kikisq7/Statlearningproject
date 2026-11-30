@@ -149,10 +149,17 @@ def make_optimizer(
     else:
         raise ValueError(f"unsupported optimizer: {name}")
 
-    auxiliary = torch.optim.SGD(
-        auxiliary_parameters,
-        lr=config.auxiliary_lr,
-        momentum=config.momentum,
-        weight_decay=config.weight_decay,
-    )
+    if config.auxiliary_optimizer == "adam":
+        auxiliary = torch.optim.Adam(
+            auxiliary_parameters,
+            lr=config.auxiliary_lr,
+            weight_decay=config.weight_decay,
+        )
+    else:
+        auxiliary = torch.optim.SGD(
+            auxiliary_parameters,
+            lr=config.auxiliary_lr,
+            momentum=config.momentum,
+            weight_decay=config.weight_decay,
+        )
     return CompositeOptimizer(primary, auxiliary)
