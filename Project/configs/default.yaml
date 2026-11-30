@@ -1,0 +1,62 @@
+experiment:
+  name: optimizer_bias
+  output_dir: outputs/default
+  device: auto
+  seeds: [0, 1, 2, 3, 4]
+  deterministic: true
+
+data:
+  seed: 520
+  n_train: 4096
+  n_validation: 2048
+  n_test: 2048
+  n_shifted: 2048
+  input_dim: 20
+  robust_strength: 1.0
+  spurious_strength: 1.5
+  robust_noise: 1.0
+  spurious_noise: 0.5
+  nuisance_noise: 1.0
+  train_spurious_correlation: 0.95
+  shifted_spurious_correlation: 0.0
+
+model:
+  hidden_dim: 128
+  activation: relu
+
+training:
+  optimizers: [sgd, adam, muon]
+  # 6000 steps: a one-seed pilot at the tuned SGD rate 0.1 crossed train loss
+  # 0.04 at step 3150 and finished at 0.012. Adam and Muon cross 0.04 earlier.
+  steps: 6000
+  batch_size: 256
+  eval_every: 1
+  target_losses:
+    early: 0.20
+    middle: 0.12
+    late: 0.04
+  matched_loss_relative_tolerance: 0.05
+  auxiliary_lr: 0.01
+  weight_decay: 0.0
+  learning_rates:
+    sgd: 0.05
+    adam: 0.003
+    muon: 0.02
+  momentum: 0.9
+  muon_ns_steps: 5
+
+swap:
+  enabled: true
+  steps: 300
+  eval_every: 10
+  source_optimizers: [sgd, adam, muon]
+  target_optimizers: [sgd, adam, muon]
+  checkpoint_labels: [early, middle, late]
+
+analysis:
+  evaluation_split: test
+  bootstrap_samples: 2000
+  confidence_level: 0.95
+  hessian_power_iterations: 12
+  hessian_samples: 512
+  metric_batch_size: 512

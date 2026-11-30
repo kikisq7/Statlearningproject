@@ -1,0 +1,97 @@
+# configs/linear_separable.yaml with the learning rates selected by its shared
+# validation search (outputs/local-linear-separable-tuning). Run mode.
+experiment:
+  name: optimizer_bias_linear_separable
+  output_dir: outputs/linear_separable_v2
+  device: auto
+  seeds:
+  - 0
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  - 8
+  - 9
+  - 10
+  - 11
+  - 12
+  - 13
+  - 14
+  - 15
+  - 16
+  - 17
+  - 18
+  - 19
+  deterministic: true
+data:
+  seed: 520
+  n_train: 256
+  n_validation: 2048
+  n_test: 2048
+  n_shifted: 2048
+  input_dim: 512
+  robust_strength: 1.0
+  spurious_strength: 1.5
+  robust_noise: 1.0
+  spurious_noise: 0.5
+  nuisance_noise: 1.0
+  train_spurious_correlation: 0.95
+  shifted_spurious_correlation: 0.0
+model:
+  hidden_dim: 128
+  activation: linear
+training:
+  optimizers:
+  - sgd
+  - adam
+  - muon
+  steps: 2000
+  batch_size: 64
+  eval_every: 1
+  target_losses:
+    early: 0.2
+    middle: 0.12
+    late: 0.04
+  matched_loss_relative_tolerance: 0.05
+  reference_spacing: 0.01
+  auxiliary_lr: 0.001
+  weight_decay: 0.0
+  learning_rates:
+    sgd: 0.004
+    adam: 0.0001
+    muon: 0.008
+  momentum: 0.9
+  muon_ns_steps: 5
+swap:
+  enabled: true
+  steps: 300
+  eval_every: 10
+  source_optimizers:
+  - sgd
+  - adam
+  - muon
+  target_optimizers:
+  - sgd
+  - adam
+  - muon
+  checkpoint_labels:
+  - early
+  - middle
+  - late
+  scoring: fixed_loss
+  loss_fractions:
+  - 0.9
+  - 0.95
+  max_steps: 3000
+analysis:
+  evaluation_split: test
+  bootstrap_samples: 2000
+  confidence_level: 0.95
+  hessian_power_iterations: 12
+  hessian_samples: 256
+  metric_batch_size: 512
+  exclude_shared_seed: true
+  hessian_all_checkpoints: true

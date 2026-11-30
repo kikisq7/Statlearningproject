@@ -1,0 +1,34 @@
+# Copy to config/orcd.yaml. That file is gitignored.
+# ORCD is an optional GPU backend. Local pytest/smoke never use this file.
+#
+# MIT ORCD login is Kerberos + Duo. Run once in a terminal:
+#   ./scripts/orcd_ssh_check.sh
+# Later rsync/sbatch reuse the ControlPersist socket.
+
+ssh_host: orcd-login.mit.edu
+ssh_user: REQUIRED
+ssh_port: 22
+identity_file: ""
+
+# Linux absolute path to this Project directory on the login node.
+# Do not write a macOS path. The venv is created here as .venv.
+remote_project: REQUIRED
+
+# Node-visible scratch for job outputs and Slurm logs.
+scratch_root: REQUIRED
+
+# Leave account empty unless MIT ORCD assigned a named allocation.
+# mit_normal_gpu: l40s:1 (default, usually fastest), h100:1, h200:1
+# mit_preemptable: a100:1, l40s:1, h100:1, h200:1 (may be preempted)
+partition: mit_preemptable
+gpu_request: a100:1
+account: ""
+cpus_per_task: 4
+memory: 32G
+# mit_normal_gpu: use at most 06:00:00 for GPU sbatch (not mit_normal's 12h).
+wall_time: "06:00:00"
+email: ""
+
+# Extra shell lines run in the job before training. Failures only warn.
+# The venv's own Python module, if any, is loaded automatically.
+setup_commands: []

@@ -1,0 +1,60 @@
+experiment:
+  name: smoke
+  output_dir: outputs/smoke
+  device: cpu
+  seeds: [0]
+  deterministic: true
+
+data:
+  seed: 520
+  n_train: 256
+  n_validation: 128
+  n_test: 128
+  n_shifted: 128
+  input_dim: 8
+  robust_strength: 1.0
+  spurious_strength: 1.5
+  robust_noise: 1.0
+  spurious_noise: 0.5
+  nuisance_noise: 1.0
+  train_spurious_correlation: 0.95
+  shifted_spurious_correlation: 0.05
+
+model:
+  hidden_dim: 16
+  activation: relu
+
+training:
+  optimizers: [sgd, adam, muon]
+  steps: 30
+  batch_size: 64
+  eval_every: 5
+  target_losses:
+    early: 0.68
+    middle: 0.62
+    late: 0.56
+  matched_loss_relative_tolerance: 0.50
+  auxiliary_lr: 0.02
+  weight_decay: 0.0
+  learning_rates:
+    sgd: 0.05
+    adam: 0.01
+    muon: 0.03
+  momentum: 0.9
+  muon_ns_steps: 3
+
+swap:
+  enabled: true
+  steps: 10
+  eval_every: 5
+  source_optimizers: [sgd, adam, muon]
+  target_optimizers: [sgd, adam, muon]
+  checkpoint_labels: [early, middle, late]
+
+analysis:
+  evaluation_split: test
+  bootstrap_samples: 50
+  confidence_level: 0.95
+  hessian_power_iterations: 2
+  hessian_samples: 64
+  metric_batch_size: 64
