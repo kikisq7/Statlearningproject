@@ -5,3 +5,4 @@ logs/
 __pycache__/
 *.egg-info/
 config/orcd.yaml
+docs/

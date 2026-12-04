@@ -1,0 +1,429 @@
+"""Convert the result CSVs of the final runs into LaTeX tables (booktabs).
+
+Writes one .tex file per table into docs/latex/tables/, plus
+docs/latex/tables/all_tables.tex (inputs every table, with headings) and
+docs/latex/tables_main.tex (a standalone document that compiles them all).
+
+Usage (from the Project directory):
+    python scripts/export_latex_tables.py
+
+Raw dumps (base_trajectories, swap_trajectories, endpoint_pairwise_distances,
+followup_branch_scores) have thousands of rows and are summarized rather than
+printed: the endpoint table aggregates endpoints.csv per checkpoint/optimizer.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "outputs"
+DEST = ROOT / "docs" / "latex" / "tables"
+
+RUNS = [
+    ("orcd-relu-hard", "hard_relu", "Hard ReLU network (primary MLP run)"),
+    ("orcd-relu-fixedloss-v2", "simple_relu", "Simple ReLU network"),
+    ("orcd-linear-separable-v2", "linear", "Separable linear network"),
+    ("orcd-gpt-small", "gpt", "Small GPT"),
+]
+TUNING = [
+    ("orcd-relu-hard-tuning", "hard_relu", "Hard ReLU network"),
+    ("local-linear-separable-tuning", "linear", "Separable linear network"),
+    ("orcd-gpt-small-tuning", "gpt", "Small GPT"),
+]
+LEGACY = ROOT / "docs" / "tables"
+
+OPT = {"sgd": "SGD", "adam": "Adam", "muon": "Muon"}
+METRIC = {
+    "test_accuracy": "Test acc.",
+    "shifted_accuracy": "Shifted acc.",
+    "input_sensitivity": "Input sens.",
+    "robust_sensitivity": "Robust sens.",
+    "spurious_sensitivity": "Spurious sens.",
+    "nuisance_sensitivity": "Nuisance sens.",
+    "jacobian_effective_rank": "Grad.\\ eff.\\ rank",
+    "gradient_nonlinearity": "Nonlinearity",
+    "hessian_top_eigenvalue": "$\\lambda_{\\max}$",
+    "hessian_top_eigenvalue_balanced": "Balanced $\\lambda_{\\max}$",
+    "output_distance": "Output dist.",
+    "shifted_output_distance": "Shifted output dist.",
+    "disagreement": "Disagreement",
+    "shifted_disagreement": "Shifted disagr.",
+    "attraction_target": "Attraction",
+    "specificity": "Specificity",
+    "delta_shifted_accuracy": "$\\Delta$ shifted acc.",
+    "delta_robust_sensitivity": "$\\Delta$ robust sens.",
+    "delta_spurious_sensitivity": "$\\Delta$ spurious sens.",
+    "delta_input_sensitivity": "$\\Delta$ input sens.",
+    "delta_jacobian_effective_rank": "$\\Delta$ grad.\\ eff.\\ rank",
+    "delta_gradient_nonlinearity": "$\\Delta$ nonlinearity",
+    "delta_hessian_top_eigenvalue": "$\\Delta\\lambda_{\\max}$",
+    "delta_hessian_top_eigenvalue_balanced": "$\\Delta$ balanced $\\lambda_{\\max}$",
+}
+CHECKPOINT_ORDER = {"early": 0, "middle": 1, "late": 2}
+
+
+def esc(text: object) -> str:
+    s = str(text)
+    for a, b in [("\\", "\\textbackslash{}"), ("&", "\\&"), ("%", "\\%"), ("$", "\\$"),
+                 ("#", "\\#"), ("_", "\\_"), ("{", "\\{"), ("}", "\\}")]:
+        s = s.replace(a, b)
+    return s
+
+
+def name(key: object) -> str:
+    k = str(key)
+    if k in METRIC:
+        return METRIC[k]
+    if k in OPT:
+        return OPT[k]
+    return esc(k)
+
+
+def num(x: object, digits: int = 3) -> str:
+    """Format a number compactly for a table cell."""
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return "--"
+    if isinstance(x, (bool,)) or str(x) in ("True", "False"):
+        return "yes" if str(x) == "True" else "no"
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return name(x)
+    if v == 0:
+        return "0"
+    a = abs(v)
+    if a >= 1000:
+        out = f"{v:,.0f}".replace(",", "{,}")
+    elif a >= 100:
+        out = f"{v:.0f}"
+    elif a >= 10:
+        out = f"{v:.1f}"
+    elif a >= 1:
+        out = f"{v:.2f}"
+    elif a < 1e-3:
+        mant, exp = f"{v:.1e}".split("e")
+        return f"${mant}\\times10^{{{int(exp)}}}$"
+    else:
+        out = f"{v:.{digits}g}"
+    return "$-$" + out[1:] if out.startswith("-") else out
+
+
+def pval(x: object) -> str:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return "--"
+    if math.isnan(v):
+        return "--"
+    if v >= 0.001:
+        return f"{v:.3f}"
+    if v < 1e-10:
+        return "$<10^{-10}$"
+    mant, exp = f"{v:.1e}".split("e")
+    return f"${mant}\\times10^{{{int(exp)}}}$"
+
+
+def ci(mean: float, low: float, high: float) -> str:
+    return f"{num(mean)} [{num(low)}, {num(high)}]"
+
+
+def write_table(path: Path, caption: str, label: str, header: list[str],
+                rows: list[list[str]], align: str, note: str = "",
+                long: bool | None = None, size: str = "\\footnotesize") -> None:
+    """Write a booktabs table: tabular (resized to width) or longtable."""
+    long = len(rows) > 40 if long is None else long
+    head = " & ".join(header) + " \\\\"
+    body = "\n".join(" & ".join(r) + " \\\\" for r in rows)
+    lines = [f"% {caption}. Generated by scripts/export_latex_tables.py."]
+    if long:
+        lines += [
+            "{" + size,
+            "\\setlength{\\tabcolsep}{4pt}",
+            f"\\begin{{longtable}}{{{align}}}",
+            f"\\caption{{{caption}}}\\label{{{label}}}\\\\",
+            "\\toprule", head, "\\midrule", "\\endfirsthead",
+            f"\\multicolumn{{{len(header)}}}{{l}}{{\\emph{{(continued)}}}}\\\\",
+            "\\toprule", head, "\\midrule", "\\endhead",
+            "\\bottomrule", "\\endlastfoot",
+            body,
+            "\\end{longtable}",
+        ]
+        if note:
+            lines.append(f"\\vspace{{-0.8em}}\\noindent{{\\scriptsize {note}}}\\par")
+        lines.append("}")
+    else:
+        lines += [
+            "\\begin{table}[H]",
+            "\\centering",
+            size,
+            f"\\caption{{{caption}}}\\label{{{label}}}",
+            "\\resizebox{\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi}{!}{%",
+            f"\\begin{{tabular}}{{{align}}}",
+            "\\toprule", head, "\\midrule", body, "\\bottomrule",
+            "\\end{tabular}}",
+        ]
+        if note:
+            lines.append(f"\\par\\smallskip{{\\scriptsize {note}}}")
+        lines.append("\\end{table}")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def checkpoint_labels(endpoints: pd.DataFrame) -> dict[str, str]:
+    targets = endpoints.groupby("checkpoint")["target_loss"].first()
+    return {k: f"{k} ({v:g})" for k, v in targets.items()}
+
+
+def sort_ckpt(df: pd.DataFrame, col: str = "checkpoint") -> pd.DataFrame:
+    return df.assign(_o=df[col].map(CHECKPOINT_ORDER)).sort_values(
+        ["_o"] + [c for c in ("optimizer",) if c in df]).drop(columns="_o")
+
+
+# ---------------------------------------------------------------- per-run tables
+
+def endpoints_table(run: str, key: str, title: str, files: list[tuple[str, str]]) -> None:
+    df = pd.read_csv(OUT / run / "endpoints.csv")
+    labels = checkpoint_labels(df)
+    balanced = df["hessian_top_eigenvalue_balanced"].notna().any()
+    hess = "hessian_top_eigenvalue_balanced" if balanced else "hessian_top_eigenvalue"
+    cols = [("step", "Steps (median)"), ("train_loss", "Train loss"), ("test_accuracy", "Test acc."),
+            ("shifted_accuracy", "Shifted acc."), ("robust_sensitivity", "Robust sens."),
+            ("spurious_sensitivity", "Spurious sens."), ("jacobian_effective_rank", "Grad.\\ eff.\\ rank"),
+            ("gradient_nonlinearity", "Nonlinearity"), (hess, METRIC[hess])]
+    rows = []
+    for ck in sorted(df["checkpoint"].unique(), key=CHECKPOINT_ORDER.get):
+        for opt in ("sgd", "adam", "muon"):
+            g = df[(df.checkpoint == ck) & (df.optimizer == opt)]
+            if g.empty:
+                continue
+            cells = [esc(labels[ck]), OPT[opt]]
+            for c, _ in cols:
+                if c == "step":
+                    cells.append(num(g[c].median()))
+                elif g[c].notna().any():
+                    cells.append(f"{num(g[c].mean())} $\\pm$ {num(g[c].std())}")
+                else:
+                    cells.append("--")
+            rows.append(cells)
+    fname = f"{key}_endpoints.tex"
+    write_table(DEST / fname, f"{title}: matched-loss checkpoints (mean $\\pm$ s.d.\\ over {df.seed.nunique()} seeds)",
+                f"tab:{key}_endpoints", ["Checkpoint", "Optimizer"] + [h for _, h in cols], rows,
+                "ll" + "r" * len(cols),
+                note="Checkpoint = target training loss. Sensitivities are gradient energy per feature group "
+                     "divided by logit energy. Aggregated from endpoints.csv.")
+    files.append((fname, "Endpoints at matched loss"))
+
+
+def cluster_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    df = sort_ckpt(pd.read_csv(OUT / run / "followup_cluster_tests.csv"))
+    rows = [[esc(labels.get(r.checkpoint, r.checkpoint)), name(r.distance), num(r.between_different_seed),
+             num(r.within), num(r.ratio), pval(r.p_permutation), pval(r.p_holm)] for r in df.itertuples()]
+    fname = f"{key}_clusters.tex"
+    write_table(DEST / fname, f"{title}: between- vs within-optimizer distances",
+                f"tab:{key}_clusters", ["Checkpoint", "Distance", "Between", "Within", "Ratio",
+                                        "$p_{\\mathrm{perm}}$", "$p_{\\mathrm{Holm}}$"], rows, "llrrrrr",
+                note="Between = models from different optimizers and different seeds. "
+                     "Permutation test within seed blocks, Holm-corrected.")
+    files.append((fname, "Function-space clusters"))
+
+
+def endpoint_tests_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    df = sort_ckpt(pd.read_csv(OUT / run / "followup_endpoint_tests.csv"))
+    df = df.assign(_m=df.metric.map(list(METRIC).index if False else (lambda m: list(METRIC).index(m) if m in METRIC else 99)))
+    df = df.sort_values(["checkpoint", "_m"], key=lambda s: s.map(CHECKPOINT_ORDER) if s.name == "checkpoint" else s)
+    rows = [[esc(labels.get(r.checkpoint, r.checkpoint)), name(r.metric), f"{OPT[r.optimizer_a]} vs {OPT[r.optimizer_b]}",
+             num(r.mean_a), num(r.mean_b), num(r.difference), num(r.t), pval(r.p_holm),
+             "\\textbf{yes}" if str(r.significant_holm) == "True" else "no"] for r in df.itertuples()]
+    fname = f"{key}_endpoint_tests.tex"
+    write_table(DEST / fname, f"{title}: paired optimizer comparisons at each checkpoint",
+                f"tab:{key}_endpoint_tests", ["Checkpoint", "Metric", "Pair", "Mean A", "Mean B", "A$-$B",
+                                              "$t$", "$p_{\\mathrm{Holm}}$", "Sig."], rows, "lllrrrrrl",
+                note="Paired $t$-tests over seeds (same seed = same pair), Holm-corrected within run.")
+    files.append((fname, "Paired endpoint tests"))
+
+
+def eta_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    p = OUT / run / "followup_metric_eta2.csv"
+    if not p.exists():
+        return
+    df = pd.read_csv(p)
+    piv = df.pivot(index="metric", columns="checkpoint", values="eta_squared_optimizer")
+    cks = sorted(piv.columns, key=CHECKPOINT_ORDER.get)
+    order = sorted(piv.index, key=lambda m: list(METRIC).index(m) if m in METRIC else 99)
+    rows = [[name(m)] + [num(piv.loc[m, c]) for c in cks] for m in order]
+    fname = f"{key}_eta2.tex"
+    write_table(DEST / fname, f"{title}: share of variance explained by the optimizer ($\\eta^2$)",
+                f"tab:{key}_eta2", ["Metric"] + [esc(labels.get(c, c)) for c in cks], rows, "l" + "r" * len(cks))
+    files.append((fname, "Variance explained by optimizer"))
+
+
+def swap_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    df = pd.read_csv(OUT / run / "followup_summary.csv")
+    df = df.assign(_o=df.checkpoint.map(CHECKPOINT_ORDER)).sort_values(
+        ["loss_fraction", "source_optimizer", "target_optimizer", "_o"])
+    rows = []
+    for r in df.itertuples():
+        rows.append([
+            f"{r.loss_fraction:g}", f"{OPT[r.source_optimizer]}$\\to${OPT[r.target_optimizer]}",
+            esc(labels.get(r.checkpoint, r.checkpoint)), num(r.median_step),
+            ci(r.attraction_mean, r.attraction_t_low, r.attraction_t_high),
+            num(r.attraction_relative_to_within), f"{int(r.seeds_positive)}/{int(r.n_seeds)}",
+            pval(r.attraction_p_holm), num(r.specificity_mean), pval(r.specificity_p_holm),
+            ci(r.delta_shifted_accuracy_mean, r.delta_shifted_accuracy_t_low, r.delta_shifted_accuracy_t_high),
+        ])
+    fname = f"{key}_swaps.tex"
+    write_table(DEST / fname, f"{title}: swap interventions", f"tab:{key}_swaps",
+                ["$f$", "Swap", "Checkpoint", "Steps", "Attraction [95\\% CI]", "Rel.", "Seeds $+$",
+                 "$p_{\\mathrm{Holm}}$", "Specificity", "$p_{\\mathrm{Holm}}$", "$\\Delta$ shifted acc.\\ [95\\% CI]"],
+                rows, "lllrlrrrrrl", long=True, size="\\scriptsize",
+                note="$f$: the swap continues until training loss reaches $f\\times$ checkpoint loss. "
+                     "Attraction = $d(\\text{control},\\text{target bank})-d(\\text{swap},\\text{target bank})$; "
+                     "Rel.\\ = attraction / within-bank distance. Specificity = attraction to target minus to third bank. "
+                     "$\\Delta$ shifted acc.\\ = swap minus control.")
+    files.append((fname, "Swap interventions"))
+
+
+def onset_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    df = pd.read_csv(OUT / run / "followup_onset.csv").sort_values(["loss_fraction", "source_optimizer", "target_optimizer"])
+    lab = lambda v: esc(labels.get(v, v))
+    rows = [[f"{r.loss_fraction:g}", f"{OPT[r.source_optimizer]}$\\to${OPT[r.target_optimizer]}",
+             lab(r.onset_attraction_holm), lab(r.onset_specific_holm)] for r in df.itertuples()]
+    fname = f"{key}_onset.tex"
+    write_table(DEST / fname, f"{title}: first checkpoint with significant swap effect", f"tab:{key}_onset",
+                ["$f$", "Swap", "Attraction onset", "Specific onset"], rows, "llll",
+                note="Earliest checkpoint at which attraction (or specificity) is positive after Holm correction; none = never.")
+    files.append((fname, "Onset of swap effects"))
+
+
+def robustness_table(run: str, key: str, title: str, files: list) -> None:
+    df = pd.read_csv(OUT / run / "followup_robustness_link.csv").sort_values(["loss_fraction", "scope", "x"])
+    rows = [[f"{r.loss_fraction:g}", esc(r.scope), name(r.x), name(r.y), str(int(r.n)),
+             num(r.spearman_rho), pval(r.p_value)] for r in df.itertuples()]
+    fname = f"{key}_robustness_link.tex"
+    write_table(DEST / fname, f"{title}: what tracks swap-induced robustness changes", f"tab:{key}_robustness_link",
+                ["$f$", "Scope", "$x$", "$y$", "$n$", "Spearman $\\rho$", "$p$"], rows, "lllllrr",
+                note="Spearman correlation across swap branches between a swap-induced change ($x$) and the change in shifted accuracy ($y$).")
+    files.append((fname, "Robustness links"))
+
+
+def correlation_table(run: str, key: str, title: str, labels: dict, files: list) -> None:
+    p = OUT / run / "followup_metric_correlations.csv"
+    if not p.exists():
+        return
+    df = pd.read_csv(p)
+    piv = df.pivot_table(index=["metric_a", "metric_b"], columns="checkpoint", values="spearman_rho")
+    cks = sorted(piv.columns, key=CHECKPOINT_ORDER.get)
+    rows = [[name(a), name(b)] + [num(piv.loc[(a, b), c]) for c in cks] for a, b in piv.index]
+    fname = f"{key}_metric_correlations.tex"
+    write_table(DEST / fname, f"{title}: Spearman correlations between endpoint metrics", f"tab:{key}_metric_correlations",
+                ["Metric A", "Metric B"] + [esc(labels.get(c, c)) for c in cks], rows, "ll" + "r" * len(cks),
+                note="Across all 60 matched-loss models at each checkpoint; checks whether the two function metrics are independent.")
+    files.append((fname, "Metric correlations"))
+
+
+def tuning_table(run: str, key: str, title: str, files: list) -> None:
+    p = OUT / run / "lr_tuning_summary.csv"
+    if not p.exists():
+        return
+    df = pd.read_csv(p)
+    best = df.loc[df.groupby("optimizer")["mean_validation_loss"].idxmin()]
+    rows = []
+    for opt in ("sgd", "adam", "muon"):
+        g = df[df.optimizer == opt].sort_values("learning_rate")
+        lrs = list(g.learning_rate)
+        for r in g.itertuples():
+            chosen = r.Index in best.index
+            edge = chosen and r.learning_rate in (min(lrs), max(lrs))
+            mark = "\\textbf{selected}" + (" (grid edge)" if edge else "") if chosen else ""
+            cell = f"\\textbf{{{num(r.mean_validation_loss, 4)}}}" if chosen else num(r.mean_validation_loss, 4)
+            rows.append([OPT[opt], f"{r.learning_rate:g}", cell, mark])
+    fname = f"tuning_{key}.tex"
+    write_table(DEST / fname, f"{title}: learning-rate search", f"tab:tuning_{key}",
+                ["Optimizer", "Learning rate", "Mean best val.\\ loss", ""], rows, "lrrl",
+                note="Validation loss after 300 steps, averaged over 20 seeds.")
+    files.append((fname, title))
+
+
+# ---------------------------------------------------------------- legacy tables
+
+def legacy_tables(files: list) -> None:
+    if not LEGACY.exists():
+        return
+    for csv in sorted(LEGACY.glob("*.csv")):
+        df = pd.read_csv(csv)
+        stem = csv.stem
+        if "metric1_summary" in stem:
+            cross = ast.literal_eval(df.cross_by_checkpoint.iloc[0])
+            header = ["Checkpoint", "Cross-optimizer distance", "Within mean"]
+            rows = [[esc(k), num(v), num(df.within_mean.iloc[0])] for k, v in sorted(cross.items(), key=lambda kv: CHECKPOINT_ORDER.get(kv[0], 9))]
+            align = "lrr"
+        else:
+            header = [name(c) if c in METRIC else esc(c.replace("_", " ")) for c in df.columns]
+            rows = [[name(v) if isinstance(v, str) else num(v) for v in row] for row in df.itertuples(index=False)]
+            align = "l" * 3 + "r" * (len(df.columns) - 3)
+        fname = f"legacy_{stem}.tex"
+        write_table(DEST / fname, f"Superseded pre-audit table: {esc(stem)}", f"tab:legacy_{stem}", header, rows, align,
+                    note="Pre-audit run (5 seeds). Withdrawn; do not cite.")
+        files.append((fname, esc(stem)))
+
+
+# ---------------------------------------------------------------- driver
+
+def main() -> None:
+    DEST.mkdir(parents=True, exist_ok=True)
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    for run, key, title in RUNS:
+        files: list[tuple[str, str]] = []
+        labels = checkpoint_labels(pd.read_csv(OUT / run / "endpoints.csv"))
+        endpoints_table(run, key, title, files)
+        cluster_table(run, key, title, labels, files)
+        endpoint_tests_table(run, key, title, labels, files)
+        eta_table(run, key, title, labels, files)
+        correlation_table(run, key, title, labels, files)
+        swap_table(run, key, title, labels, files)
+        onset_table(run, key, title, labels, files)
+        robustness_table(run, key, title, files)
+        sections.append((title, files))
+    tun: list[tuple[str, str]] = []
+    for run, key, title in TUNING:
+        tuning_table(run, key, title, tun)
+    sections.append(("Learning-rate tuning", tun))
+    leg: list[tuple[str, str]] = []
+    legacy_tables(leg)
+    if leg:
+        sections.append(("Superseded pre-audit tables (do not cite)", leg))
+
+    lines = ["% All result tables. Generated by scripts/export_latex_tables.py.",
+             "% Needs: booktabs, longtable, graphicx, float."]
+    for title, files in sections:
+        lines += [f"\\section{{{title}}}", ""]
+        for fname, sub in files:
+            lines += [f"\\subsection*{{{sub}}}", f"\\input{{tables/{fname}}}", "\\clearpage" if "swaps" in fname else "", ""]
+    (DEST / "all_tables.tex").write_text("\n".join(lines) + "\n")
+
+    (DEST.parent / "tables_main.tex").write_text(r"""\documentclass[10pt]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{amsmath}
+\title{Optimizer implicit bias: full result tables}
+\date{}
+\begin{document}
+\maketitle
+\tableofcontents
+\clearpage
+\input{tables/all_tables}
+\end{document}
+""")
+    n = sum(len(f) for _, f in sections)
+    print(f"wrote {n} tables to {DEST}")
+
+
+if __name__ == "__main__":
+    main()

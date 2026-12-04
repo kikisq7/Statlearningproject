@@ -1,0 +1,38 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "ORCD: watch job (poll every 30s)",
+      "type": "shell",
+      "command": "./scripts/orcd_watch.sh",
+      "options": {
+        "cwd": "${workspaceFolder}/Project"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true
+      }
+    },
+    {
+      "label": "ORCD: status once",
+      "type": "shell",
+      "command": "./scripts/orcd_status.sh",
+      "options": {
+        "cwd": "${workspaceFolder}/Project"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "ORCD: download results",
+      "type": "shell",
+      "command": "./scripts/orcd_download.sh",
+      "options": {
+        "cwd": "${workspaceFolder}/Project"
+      },
+      "problemMatcher": []
+    }
+  ]
+}
